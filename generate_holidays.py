@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generate per-region holiday JSON files from the `holidays` library.
 
 Usage:
@@ -17,6 +16,37 @@ import sys
 import holidays
 
 SCHEMA_VERSION = 1
+NAME_DELIMITER = "; "
+
+
+# The library joins several holidays on one date with "; " and sorts the names alphabetically
+# *per language*, so position N in the English string need not be the same holiday as position N
+# in the Spanish one (Honduras 2028-04-14: "Good Friday; Panamerican Day" vs "Día de las
+# Américas; Viernes Santo"). Record the order in which names were added instead: the population
+# code runs identically for every language, so insertion order lines up across languages.
+_original_setitem = holidays.HolidayBase.__setitem__
+
+
+def _recording_setitem(self, key, value):
+    self.__dict__.setdefault("_insertion_order", []).append((self.__keytransform__(key), value))
+    _original_setitem(self, key, value)
+
+
+holidays.HolidayBase.__setitem__ = _recording_setitem
+
+
+def ordered_names(instance, date):
+    """The holiday names on `date` in the order they were added, not alphabetical."""
+    final = set(instance.get(date, "").split(NAME_DELIMITER)) - {""}
+    names = []
+    for added_date, value in instance.__dict__.get("_insertion_order", []):
+        if added_date != date:
+            continue
+        for part in value.split(NAME_DELIMITER):
+            if part in final and part not in names:
+                names.append(part)
+    names += sorted(final - set(names))  # defensive: anything set without going through __setitem__
+    return names
 
 
 def lang_code(lang: str) -> str:
@@ -45,10 +75,10 @@ def collect(country: str, subdiv, years, categories, languages, default_language
                 )
             except Exception:
                 pass
-        for date, joined in base.items():
-            # Several holidays on one date are joined with "; " in the same order in every language.
-            default_names = joined.split("; ")
-            parts_by_lang = {lang: inst.get(date, "").split("; ") for lang, inst in translated.items()}
+        for date in base:
+            # Several holidays on one date: pair them across languages by insertion order.
+            default_names = ordered_names(base, date)
+            parts_by_lang = {lang: ordered_names(inst, date) for lang, inst in translated.items()}
             for idx, default_name in enumerate(default_names):
                 names = {}
                 for lang, parts in parts_by_lang.items():
